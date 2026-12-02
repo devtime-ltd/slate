@@ -62,6 +62,36 @@ func TestCreateWorkspaceAdoptedChangesAreNotWork(t *testing.T) {
 	}
 }
 
+// A workspace left behind by a failed generation blocks the retry with
+// "already exists", its next `slate up` skips the fresh hook, and its branch
+// still carries the config that failed.
+func TestCreateWorkspaceRollsBackWhenGenerationFails(t *testing.T) {
+	mainRoot := newTestProject(t)
+	slateYml := "scaffold:\n  compose: ./missing/compose.yaml\n"
+	if err := os.WriteFile(filepath.Join(mainRoot, "slate.yml"), []byte(slateYml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	landedGit(t, mainRoot, "commit", "-q", "-am", "compose file that is not there")
+	landedGit(t, mainRoot, "branch", "kept")
+
+	if err := createWorkspace("ws", "", baseSpec{}, false, false, false, true); err == nil {
+		t.Fatal("generation should fail without the compose file")
+	}
+	if _, err := os.Stat(filepath.Join(mainRoot, ".slate", "workspaces", "ws")); !os.IsNotExist(err) {
+		t.Errorf("the worktree should have been rolled back (stat err=%v)", err)
+	}
+	if workspace.BranchExists(mainRoot, "slate/ws") {
+		t.Error("the branch slate created should go with the worktree")
+	}
+
+	if err := createWorkspace("other", "kept", baseSpec{}, false, false, false, true); err == nil {
+		t.Fatal("generation should fail without the compose file")
+	}
+	if !workspace.BranchExists(mainRoot, "kept") {
+		t.Error("a branch that existed before must survive the rollback")
+	}
+}
+
 func newTestProject(t *testing.T) string {
 	t.Helper()
 	t.Setenv("SLATE_CONFIG_DIR", t.TempDir())
