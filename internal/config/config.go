@@ -587,6 +587,23 @@ func trustedConfig(mainRoot, wsDir string, mainCfg ProjectConfig) ProjectConfig 
 	return committed
 }
 
+// TrustedScaffold is the workspace's scaffold as trustedConfig resolves it,
+// without reading the worktree's slate.yml. The main checkout's slate.yml is
+// only read, and only able to fail, when the branch has no committed one.
+func TrustedScaffold(mainRoot, wsDir string) (ScaffoldRef, error) {
+	if data, ok := workspace.CommittedFile(mainRoot, wsDir, "slate.yml"); ok {
+		var committed ProjectConfig
+		if err := yaml.Unmarshal(data, &committed); err == nil {
+			return committed.Scaffold, nil
+		}
+	}
+	mainCfg, err := LoadProject(mainRoot)
+	if err != nil {
+		return ScaffoldRef{}, err
+	}
+	return mainCfg.Scaffold, nil
+}
+
 // TrustPinned reports which host-reaching keys the workspace's working-tree
 // slate.yml tries (inertly) to change relative to the trusted resolution.
 func TrustPinned(mainRoot, wsDir string) []string {

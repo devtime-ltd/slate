@@ -165,6 +165,37 @@ func TestGenerateInlineRejectsEscapingComposePath(t *testing.T) {
 	}
 }
 
+func TestGenerateInlineRefusesComposeFilesReadFromTheWorktree(t *testing.T) {
+	cases := map[string]string{
+		"include":              "include:\n  - compose.extra.yaml\nservices:\n  app: {}\n",
+		"extends file":         "services:\n  app:\n    extends:\n      file: compose.base.yaml\n      service: base\n",
+		"extends via a merge":  "x-base: &base\n  extends:\n    file: compose.base.yaml\n    service: base\nservices:\n  app:\n    <<: *base\n",
+		"in a second document": "services:\n  app: {}\n---\ninclude:\n  - compose.extra.yaml\n",
+	}
+	for name, content := range cases {
+		ws, main := t.TempDir(), t.TempDir()
+		writeWorkspaceFile(t, main, "compose.yaml", content)
+		cfg := inlineCfg(&config.InlineScaffold{Compose: "./compose.yaml"})
+		err := Generate(ws, main, cfg, Identity{})
+		if err == nil || !strings.Contains(err.Error(), "not supported") {
+			t.Errorf("%s: want a refusal, got %v", name, err)
+		}
+		if _, statErr := os.Stat(ComposeFilePath(ws)); !os.IsNotExist(statErr) {
+			t.Errorf("%s: a refused file must not be written to .slate", name)
+		}
+	}
+}
+
+func TestGenerateInlineAllowsExtendsWithinTheFile(t *testing.T) {
+	ws, main := t.TempDir(), t.TempDir()
+	content := "services:\n  base:\n    image: alpine\n  app:\n    extends:\n      service: base\n  short:\n    extends: base\n  empty:\n"
+	writeWorkspaceFile(t, main, "compose.yaml", content)
+	cfg := inlineCfg(&config.InlineScaffold{Compose: "./compose.yaml"})
+	if err := Generate(ws, main, cfg, Identity{}); err != nil {
+		t.Fatalf("extends without a file stays inside the committed file: %v", err)
+	}
+}
+
 func gitRun(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-c", "user.email=test@test", "-c", "user.name=test", "-c", "commit.gpgsign=false"}, args...)...)
@@ -192,4 +223,24 @@ func readGenerated(t *testing.T, ws string) string {
 		t.Fatalf("reading generated compose.yaml: %v", err)
 	}
 	return string(data)
+}
+
+func TestComposeProjectDirIsWhereTheComposeFileSits(t *testing.T) {
+	ws := "/ws"
+	for compose, want := range map[string]string{
+		"./compose.yaml":            "/ws",
+		"compose.yaml":              "/ws",
+		"./slate/compose.yaml.tmpl": "/ws/slate",
+		"./docker/dev/compose.yaml": "/ws/docker/dev",
+		"":                          "",
+		"../outside/compose.yaml":   "",
+	} {
+		ref := config.ScaffoldRef{Inline: &config.InlineScaffold{Compose: compose}}
+		if got := ComposeProjectDir(ws, ref); got != want {
+			t.Errorf("ComposeProjectDir(%q) = %q, want %q", compose, got, want)
+		}
+	}
+	if got := ComposeProjectDir(ws, config.ScaffoldRef{Name: "laravel"}); got != "" {
+		t.Errorf("built-in scaffolds keep compose's default, got %q", got)
+	}
 }

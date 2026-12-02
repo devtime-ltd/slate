@@ -943,3 +943,59 @@ func TestHostExecPinnedIgnoresLocalOverlayDifferences(t *testing.T) {
 		t.Errorf("HostExecPinned = %v, want [agent] for a real worktree edit", pinned)
 	}
 }
+
+func TestTrustedScaffoldNeverReadsTheWorktreeCopy(t *testing.T) {
+	mainRoot := t.TempDir()
+	gitRunCfg(t, mainRoot, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(mainRoot, "slate.yml"), []byte("scaffold: nextjs\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRunCfg(t, mainRoot, "add", ".")
+	gitRunCfg(t, mainRoot, "commit", "-q", "-m", "init")
+
+	wsDir := filepath.Join(mainRoot, ".slate", "workspaces", "feat")
+	gitRunCfg(t, mainRoot, "worktree", "add", "-q", "-b", "slate/feat", wsDir)
+	committed := "scaffold:\n  compose: ./compose.yaml\n"
+	if err := os.WriteFile(filepath.Join(wsDir, "slate.yml"), []byte(committed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRunCfg(t, wsDir, "add", "slate.yml")
+	gitRunCfg(t, wsDir, "commit", "-q", "-m", "branch scaffold")
+
+	// unparseable, so any read of the working copy would surface as an error
+	if err := os.WriteFile(filepath.Join(wsDir, "slate.yml"), []byte("scaffold: [\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ref, err := TrustedScaffold(mainRoot, wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref.Inline == nil || ref.Inline.Compose != "./compose.yaml" {
+		t.Errorf("TrustedScaffold = %+v, want the branch-committed inline scaffold", ref)
+	}
+}
+
+func TestTrustedScaffoldFallsBackToTheMainCheckout(t *testing.T) {
+	mainRoot := t.TempDir()
+	gitRunCfg(t, mainRoot, "init", "-q", "-b", "main")
+	gitRunCfg(t, mainRoot, "commit", "-q", "--allow-empty", "-m", "init")
+	wsDir := filepath.Join(mainRoot, ".slate", "workspaces", "feat")
+	gitRunCfg(t, mainRoot, "worktree", "add", "-q", "-b", "slate/feat", wsDir)
+
+	// the branch has no committed slate.yml, so the main checkout's applies
+	if err := os.WriteFile(filepath.Join(mainRoot, "slate.yml"), []byte("scaffold: nextjs\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := TrustedScaffold(mainRoot, wsDir)
+	if err != nil || ref.Name != "nextjs" {
+		t.Errorf("TrustedScaffold = %+v, %v; want the main checkout's nextjs", ref, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(mainRoot, "slate.yml"), []byte("scaffold: [\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TrustedScaffold(mainRoot, wsDir); err == nil {
+		t.Error("an unreadable main slate.yml with nothing committed should be reported")
+	}
+}

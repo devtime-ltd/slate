@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"text/template"
 
@@ -295,6 +296,11 @@ func GenerateFileMounts(workspaceDir string, cfg config.ProjectConfig, s Scaffol
 	}
 	defer filesFd.Close()
 
+	absSlateDir, err := filepath.Abs(slateDir)
+	if err != nil {
+		return fmt.Errorf("resolving .slate: %w", err)
+	}
+
 	services := appLike
 	if len(services) == 0 {
 		return fmt.Errorf("no services share the /app bind (scaffold %q); file mounts cannot be applied", s.Name())
@@ -316,7 +322,11 @@ func GenerateFileMounts(workspaceDir string, cfg config.ProjectConfig, s Scaffol
 			return fmt.Errorf("writing .slate/files/%s: %w", localName, err)
 		}
 
-		mount := fmt.Sprintf("      - ./files/%s:%s:ro", localName, target)
+		// absolute: an inline scaffold's project directory is not .slate
+		source := strings.ReplaceAll(filepath.Join(absSlateDir, "files", localName), "$", "$$")
+		// create_host_path matches the short syntax, so the service's config hash is unchanged
+		mount := fmt.Sprintf("      - type: bind\n        source: %s\n        target: %s\n        read_only: true\n        bind:\n          create_host_path: true",
+			strconv.Quote(source), strconv.Quote(target))
 		if strings.HasPrefix(target, "/app/") {
 			appOnlyMounts = append(appOnlyMounts, mount)
 		} else {

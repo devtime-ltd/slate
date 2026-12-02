@@ -282,6 +282,16 @@ When adding a new scaffold, implement every method on `internal/scaffold.Scaffol
 - **`/app/*` targets only attach to `AppLikeServices()[0]`.** `/app` is bind-mounted on every app-like service, so the same host file backs the mountpoint in every container; declaring the same `/app/*` mount on more than one races at container-create time.
 - **Symlink defenses are layered.** Before any write, `.slate`, `compose.files.yaml`, and `.slate/files` are `Lstat`-checked and refused if any is a symlink. `.slate/files` is then `RemoveAll`'d before re-creation so any pre-existing `file_N` symlink can't redirect the subsequent `WriteFile`.
 
+## Inline compose resolution
+
+An inline scaffold's compose file is still copied from committed content into `.slate/compose.yaml`, but compose runs with `--project-directory` set to the directory the file sits in within the worktree (`scaffold.ComposeProjectDir`, carried on `compose.Env.ProjectDir`), so its relative paths mean what they mean under plain `docker compose`. `compose.NewEnv` takes that directory from `config.TrustedScaffold`, which never reads the worktree's slate.yml: the value steers host paths, and a container must not be able to move it or break teardown by corrupting the working copy. Two consequences:
+
+- **`compose.files.yaml` mounts are absolute**, in long form so a path's own characters cannot break the entry. Every `-f` file resolves against the project directory, which is no longer `.slate`.
+- **`--env-file` is always passed, for every scaffold.** Without one, compose interpolates from the project directory's `.env`, a container-writable file; `os.DevNull` stands in while `.env.container` is absent.
+- **`include:` and `extends: file:` are refused** when the file is generated (`refuseExternalComposeFiles`). They resolve against the project directory too, so they would load compose files from the working copy, and compose runs a service's `provider.type` as a host binary.
+- **Mount sources inside the workspace may not pass through a symlink** (`compose.CheckMountSources`, before `compose up` in `runWorkspaceLifecycle` and before `slate restart`, for every scaffold). Docker resolves a bind source on the host at each container start, a plain `docker restart` included, so a link planted from a container would mount host files. The check reads `docker compose config` (binds, file-backed secrets and configs) plus the project directory itself. It cannot cover a restart docker performs by itself (a `restart:` policy), nor build contexts and `env_file` paths.
+- **`NewEnv` only warns when the trusted scaffold cannot be read**, and keeps compose's default directory, so `down`, `rm`, `logs` and `exec` survive a broken main slate.yml.
+
 ## Current State
 
 Implemented commands match the README. Status notes beyond what the README covers:

@@ -134,6 +134,10 @@ func runWorkspaceLifecycle(env compose.Env, name, wsDir, hostname string, cfg co
 		return fmt.Errorf("installing entrypoint: %w", err)
 	}
 
+	if err := compose.CheckMountSources(env); err != nil {
+		return err
+	}
+
 	fmt.Printf("Starting containers for %s...\n", hostname)
 	// --remove-orphans: drop containers for services no longer in the
 	// generated compose file (e.g. after a scaffold or config change)

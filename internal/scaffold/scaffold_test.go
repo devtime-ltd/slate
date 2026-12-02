@@ -11,6 +11,7 @@ import (
 
 	"github.com/devtime-ltd/slate/internal/config"
 	"github.com/devtime-ltd/slate/scaffolds"
+	"gopkg.in/yaml.v3"
 )
 
 func TestBuildLifecycleScriptUpOnly(t *testing.T) {
@@ -358,8 +359,8 @@ func TestGenerateFileMountsAppTargetOnlyOnAppService(t *testing.T) {
 	}
 	out := string(override)
 
-	if !strings.Contains(out, "/app/.slate/composer/auth.json:ro") {
-		t.Errorf("missing /app target mount entry:\n%s", out)
+	if !strings.Contains(out, `target: "/app/.slate/composer/auth.json"`) || !strings.Contains(out, "read_only: true") {
+		t.Errorf("missing read-only /app target mount entry:\n%s", out)
 	}
 	if strings.Contains(out, "queue:") {
 		t.Errorf("/app target mount must not be declared on queue (races on host mountpoint):\n%s", out)
@@ -380,8 +381,8 @@ func TestGenerateFileMountsNonAppTargetSharedAcrossServices(t *testing.T) {
 		t.Fatalf("expected compose.files.yaml: %v", err)
 	}
 	out := string(override)
-	if !strings.Contains(out, ":/etc/something/file:ro") {
-		t.Errorf("expected bind mount entry, got:\n%s", out)
+	if !strings.Contains(out, `target: "/etc/something/file"`) || !strings.Contains(out, "read_only: true") {
+		t.Errorf("expected read-only bind mount entry, got:\n%s", out)
 	}
 	if !strings.Contains(out, "queue:") {
 		t.Errorf("non-/app target should also appear on queue:\n%s", out)
@@ -922,5 +923,64 @@ func TestEnsureGitignoreCoversLocalConfigOnlyWhenPresent(t *testing.T) {
 	}
 	if len(added) != 0 {
 		t.Errorf("second run should append nothing, added %v", added)
+	}
+}
+
+func TestGenerateFileMountsSourceIsAbsolute(t *testing.T) {
+	ws, src := newWorkspaceWithSourceFile(t, "x")
+	cfg := config.ProjectConfig{Extra: map[string]any{
+		"files": map[string]any{src: "/etc/something/file"},
+	}}
+	if err := GenerateFileMounts(ws, cfg, &nullScaffold{}, []string{"app"}); err != nil {
+		t.Fatal(err)
+	}
+	override, err := os.ReadFile(filepath.Join(ws, ".slate/compose.files.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `source: "` + filepath.Join(ws, ".slate", "files", "file_0") + `"`
+	if !strings.Contains(string(override), want) {
+		t.Errorf("mount source must not depend on compose's project directory; want %s in:\n%s", want, override)
+	}
+	if !strings.Contains(string(override), "create_host_path: true") {
+		t.Errorf("without create_host_path an upgrade recreates every container with a file mount:\n%s", override)
+	}
+}
+
+func TestGenerateFileMountsSurvivesAwkwardPaths(t *testing.T) {
+	ws := filepath.Join(t.TempDir(), `w s:x#y$z"q`)
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, src := newWorkspaceWithSourceFile(t, "x")
+	cfg := config.ProjectConfig{Extra: map[string]any{
+		"files": map[string]any{src: "/etc/some thing/file"},
+	}}
+	if err := GenerateFileMounts(ws, cfg, &nullScaffold{}, []string{"app"}); err != nil {
+		t.Fatal(err)
+	}
+	override, err := os.ReadFile(filepath.Join(ws, ".slate/compose.files.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Services map[string]struct {
+			Volumes []struct {
+				Type, Source, Target string
+				ReadOnly             bool `yaml:"read_only"`
+			}
+		}
+	}
+	if err := yaml.Unmarshal(override, &doc); err != nil {
+		t.Fatalf("override is not valid YAML: %v\n%s", err, override)
+	}
+	vols := doc.Services["app"].Volumes
+	if len(vols) != 1 {
+		t.Fatalf("want one mount, got %+v", vols)
+	}
+	// compose reads $$ as a literal $
+	wantSource := strings.ReplaceAll(filepath.Join(ws, ".slate", "files", "file_0"), "$", "$$")
+	if got := vols[0]; got.Type != "bind" || got.Source != wantSource || got.Target != "/etc/some thing/file" || !got.ReadOnly {
+		t.Errorf("mount = %+v, want a read-only bind of %s", got, wantSource)
 	}
 }
