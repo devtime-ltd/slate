@@ -185,8 +185,16 @@ func createWorkspace(name, branch string, spec baseSpec, bg, cd, adopt, bare boo
 	_ = os.Remove(stagedTeardownMarker(wsDir))
 	_ = os.Remove(teardownDeclinedMarker(wsDir))
 
+	branchIsNew := !workspace.BranchExists(mainRoot, branch)
 	if err := workspace.CreateWorktree(mainRoot, wsDir, branch, base); err != nil {
 		return fmt.Errorf("git worktree add failed: %w", err)
+	}
+	// a retry must not hit "already exists", nor reuse a branch forked from the config that failed
+	rollback := func() {
+		workspace.RemoveWorktree(wsDir)
+		if branchIsNew {
+			workspace.DeleteBranch(mainRoot, branch)
+		}
 	}
 
 	if adopt {
@@ -202,8 +210,7 @@ func createWorkspace(name, branch string, spec baseSpec, bg, cd, adopt, bare boo
 	// the worktree may carry its own slate.yml (existing branch, --adopt)
 	cfg, err = config.LoadProjectForWorkspace(mainRoot, wsDir)
 	if err != nil {
-		// roll back the just-created worktree so a retry isn't stuck on "already exists"
-		workspace.RemoveWorktree(wsDir)
+		rollback()
 		return err
 	}
 	warnIfWorkspaceConfigDiffers(mainRoot, wsDir)
@@ -222,9 +229,11 @@ func createWorkspace(name, branch string, spec baseSpec, bg, cd, adopt, bare boo
 	fmt.Println("Generating .slate/ and .env.container...")
 	id := scaffold.Identity{Project: projectName, Workspace: name, Hostname: hostname}
 	if err := scaffold.Generate(wsDir, mainRoot, cfg, id); err != nil {
+		rollback()
 		return fmt.Errorf("generating scaffold: %w", err)
 	}
 	if err := scaffold.GenerateEnvContainer(wsDir, mainRoot, hostname, projectName, name, cfg, proxyConfig); err != nil {
+		rollback()
 		return fmt.Errorf("generating .env.container: %w", err)
 	}
 	warnOnMarkerError("an agent entry made outside the new:/up: hooks will get the thereafter variant",
