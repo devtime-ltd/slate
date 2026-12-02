@@ -244,3 +244,107 @@ func TestComposeProjectDirIsWhereTheComposeFileSits(t *testing.T) {
 		t.Errorf("built-in scaffolds keep compose's default, got %q", got)
 	}
 }
+
+func envContainerWith(t *testing.T, g config.GlobalConfig, env map[string]string) (string, error) {
+	t.Helper()
+	ws := t.TempDir()
+	cfg := inlineCfg(&config.InlineScaffold{Subdomains: map[string]config.ServicePort{
+		"":    {Service: "app", Port: 8080},
+		"api": {Service: "app", Port: 8080},
+		"app": {Service: "client", Port: 80},
+	}})
+	cfg.Env = env
+	if err := GenerateEnvContainer(ws, t.TempDir(), "acme--feat", "acme", "feat", cfg, g); err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(filepath.Join(ws, ".env.container"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data), nil
+}
+
+func TestEnvExpandsWorkspaceURLsAndHosts(t *testing.T) {
+	out, err := envContainerWith(t, config.WithPorts(80, 443, true), map[string]string{
+		"APP_URL":        "{{URL}}",
+		"API_URL":        "{{URL:api}}/v1",
+		"CLIENT_URL":     "{{URL: app }}",
+		"SESSION_DOMAIN": ".{{HOST}}",
+		"API_HOST":       "{{HOST:api}}",
+		"APEX":           "{{URL:@}}",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"APP_URL=https://acme--feat.test\n",
+		"API_URL=https://api.acme--feat.test/v1\n",
+		"CLIENT_URL=https://app.acme--feat.test\n",
+		"SESSION_DOMAIN=.acme--feat.test\n",
+		"API_HOST=api.acme--feat.test\n",
+		"APEX=https://acme--feat.test\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestEnvURLsFollowTheProxyPortAndScheme(t *testing.T) {
+	out, err := envContainerWith(t, config.WithPorts(8080, 8443, false), map[string]string{
+		"API_URL":  "{{URL:api}}",
+		"API_HOST": "{{HOST:api}}",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "API_URL=http://api.acme--feat.test:8080\n") {
+		t.Errorf("URL should carry the proxy's scheme and port:\n%s", out)
+	}
+	if !strings.Contains(out, "API_HOST=api.acme--feat.test\n") {
+		t.Errorf("HOST is the bare name:\n%s", out)
+	}
+}
+
+func TestEnvRefusesAnUnknownSubdomain(t *testing.T) {
+	_, err := envContainerWith(t, config.WithPorts(80, 443, true), map[string]string{"DOCS_URL": "{{URL:docs}}"})
+	if err == nil || !strings.Contains(err.Error(), "DOCS_URL") || !strings.Contains(err.Error(), `"docs"`) || !strings.Contains(err.Error(), "api, app") {
+		t.Errorf("want an error naming the key, the unknown subdomain and the known ones, got %v", err)
+	}
+}
+
+func TestEnvLeavesLookalikesAloneAndExpandsEveryOccurrence(t *testing.T) {
+	out, err := envContainerWith(t, config.WithPorts(80, 443, true), map[string]string{
+		"LOOKALIKES": "{{URLS}} {{ URL }} {{url}} {URL}",
+		"PAIR":       "{{HOST}},{{HOST:api}},{{HOST}}",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"LOOKALIKES={{URLS}} {{ URL }} {{url}} {URL}\n",
+		"PAIR=acme--feat.test,api.acme--feat.test,acme--feat.test\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestEnvExpandsBuiltInScaffoldSubdomains(t *testing.T) {
+	ws := t.TempDir()
+	cfg := config.ProjectConfig{
+		Scaffold: config.ScaffoldRef{Name: "laravel"},
+		Env:      map[string]string{"MAIL_UI": "{{URL:mailpit}}"},
+	}
+	if err := GenerateEnvContainer(ws, t.TempDir(), "acme--feat", "acme", "feat", cfg, config.WithPorts(80, 443, true)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(ws, ".env.container"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "MAIL_UI=https://mailpit.acme--feat.test\n") {
+		t.Errorf("a built-in scaffold's subdomain should expand:\n%s", data)
+	}
+}

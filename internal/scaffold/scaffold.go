@@ -408,6 +408,49 @@ func shortHash(parts ...string) string {
 	return h[:6]
 }
 
+var hostRe = regexp.MustCompile(`\{\{(URL|HOST)(?::([^}]*))?\}\}`)
+
+// expandHosts fills {{URL}}/{{HOST}} with the workspace's main address and
+// {{URL:sub}}/{{HOST:sub}} with one of the scaffold's subdomains.
+func expandHosts(value, hostname string, subdomains map[string]Subdomain, globalCfg config.GlobalConfig) (string, error) {
+	var unknown []string
+	out := hostRe.ReplaceAllStringFunc(value, func(match string) string {
+		sub := hostRe.FindStringSubmatch(match)
+		kind, label := sub[1], strings.TrimSpace(sub[2])
+		if label == "@" {
+			label = ""
+		}
+		if _, ok := subdomains[label]; label != "" && !ok {
+			unknown = append(unknown, label)
+			return match
+		}
+		switch {
+		case kind == "URL" && label == "":
+			return globalCfg.WorkspaceURL(hostname)
+		case kind == "URL":
+			return globalCfg.ServiceURL(label, hostname)
+		case label == "":
+			return hostname + ".test"
+		default:
+			return label + "." + hostname + ".test"
+		}
+	})
+	if len(unknown) > 0 {
+		known := make([]string, 0, len(subdomains))
+		for name := range subdomains {
+			if name != "" {
+				known = append(known, name)
+			}
+		}
+		sort.Strings(known)
+		if len(known) == 0 {
+			return "", fmt.Errorf("no subdomain %q (the scaffold declares none)", unknown[0])
+		}
+		return "", fmt.Errorf("no subdomain %q (the scaffold has: %s)", unknown[0], strings.Join(known, ", "))
+	}
+	return out, nil
+}
+
 func expandHome(path string) string {
 	if strings.HasPrefix(path, "~/") {
 		home, _ := os.UserHomeDir()
@@ -480,10 +523,12 @@ func GenerateEnvContainer(workspaceDir, mainRoot, hostname, project, workspace s
 	defaults := make(map[string]string)
 
 	// Get scaffold-specific defaults if available
+	var subdomains map[string]Subdomain
 	if s, err := Resolve(cfg); err == nil {
 		for k, v := range s.DefaultEnv(hostname, globalCfg) {
 			defaults[k] = v
 		}
+		subdomains = s.Subdomains()
 	}
 
 	// .env.container is merged after the root .env and would override it, so
@@ -497,19 +542,23 @@ func GenerateEnvContainer(workspaceDir, mainRoot, hostname, project, workspace s
 		defaults[k] = v
 	}
 
-	// Expand placeholders
-	for k, v := range defaults {
-		v = expandDBName(v, project, workspace)
-		v = config.ExpandPasswords(v, globalCfg.SecretKey, project, workspace)
-		v = config.ExpandAppKey(v, globalCfg.SecretKey, project, workspace)
-		defaults[k] = v
-	}
-
 	keys := make([]string, 0, len(defaults))
 	for k := range defaults {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+
+	// Expand placeholders
+	for _, k := range keys {
+		v := expandDBName(defaults[k], project, workspace)
+		v = config.ExpandPasswords(v, globalCfg.SecretKey, project, workspace)
+		v = config.ExpandAppKey(v, globalCfg.SecretKey, project, workspace)
+		v, err := expandHosts(v, hostname, subdomains, globalCfg)
+		if err != nil {
+			return fmt.Errorf("env %s: %w", k, err)
+		}
+		defaults[k] = v
+	}
 
 	var b strings.Builder
 	for _, k := range keys {

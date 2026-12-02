@@ -292,6 +292,8 @@ An inline scaffold's compose file is still copied from committed content into `.
 - **Mount sources inside the workspace may not pass through a symlink** (`compose.CheckMountSources`, before `compose up` in `runWorkspaceLifecycle` and before `slate restart`, for every scaffold). Docker resolves a bind source on the host at each container start, a plain `docker restart` included, so a link planted from a container would mount host files. The check reads `docker compose config` (binds, file-backed secrets and configs) plus the project directory itself. It cannot cover a restart docker performs by itself (a `restart:` policy), nor build contexts and `env_file` paths.
 - **`NewEnv` only warns when the trusted scaffold cannot be read**, and keeps compose's default directory, so `down`, `rm`, `logs` and `exec` survive a broken main slate.yml.
 
+`env:` values expand `{{URL}}`, `{{URL:sub}}`, `{{HOST}}` and `{{HOST:sub}}` (`expandHosts`) against the scaffold's subdomains when `.env.container` is generated; an unknown subdomain fails the generation. `slate new` rolls the worktree back, with the branch it created, when generation fails: a workspace left behind would have its next `slate up` skip the fresh hook.
+
 ## Current State
 
 Implemented commands match the README. Status notes beyond what the README covers:

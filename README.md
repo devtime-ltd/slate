@@ -184,7 +184,7 @@ Lifecycle hooks run inside the containers, with worker services paused for the d
 - **`fresh`** runs after `setup` on `slate new` and `slate up --fresh` (default: fresh DB seed).
 - `{{SCAFFOLD_DEFAULT}}` injects the scaffold's default script at that point. A `retry <cmd>` helper (3 attempts) wraps flaky network steps.
 
-Placeholders, expanded at workspace creation: `{{GEN_PASSWORD:salt}}` derives a per-workspace password from your installation's secret key; `{{DB_NAME:label}}` gives a safe database name.
+Placeholders, expanded when `.env.container` is generated (`slate new` and `slate up`): `{{GEN_PASSWORD:salt}}` derives a per-workspace password from your installation's secret key; `{{DB_NAME:label}}` gives a safe database name; `{{URL}}` is the workspace's main URL and `{{URL:api}}` the URL of one of the scaffold's subdomains, with `{{HOST}}` and `{{HOST:api}}` as the bare hostnames (`<project>--<ws>.test`, `api.<project>--<ws>.test`).
 
 ### Custom tools
 
@@ -288,6 +288,40 @@ scaffold:
 A compose file named `*.tmpl` runs through Go's text/template with `vars:` as input (`.Project`, `.Workspace`, `.Hostname`, `.HasMainEnv`, `.Database`, `.Vars`). Reach for it only for structural differences, such as conditionally including a service.
 
 `slate init inline` writes a starter `slate.yml`.
+
+#### A compose file that also runs without slate
+
+The same file can serve `docker compose up` on its own. Give each value slate supplies a default, and let `env:` fill it in per workspace:
+
+```yaml
+# compose.yaml
+services:
+  app:
+    build: ./apps/server
+    environment:
+      APP_URL: ${APP_URL:-http://localhost:8080}
+      API_URL: ${API_URL:-http://api.localhost:8080}
+    volumes:
+      - .:/app
+    ports:
+      - "8080"
+```
+
+```yaml
+# slate.yml
+scaffold:
+  compose: ./compose.yaml
+  subdomains:
+    "@": { service: app, port: 8080 }
+    api: { service: app, port: 8080 }
+env:
+  APP_URL: "{{URL}}"
+  API_URL: "{{URL:api}}"
+```
+
+Fixed host ports for the standalone case (`"8080:8080"`) belong in a `compose.override.yaml` beside it: plain `docker compose` loads that file by itself, and slate runs the named file alone, so workspaces keep their own ports. Under slate the compose file's `${...}` values come from `.env.container` rather than the project's own `.env`; a variable exported in your shell still wins over both, as it does under plain `docker compose`.
+
+Run on its own, the file has none of slate's isolation. Started in the main checkout it gives its containers write access to `slate.yml` and `.git`, the two things slate trusts, so use a separate clone for that.
 
 ### Vite over HTTPS (Laravel)
 
