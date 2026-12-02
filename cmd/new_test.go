@@ -92,6 +92,24 @@ func TestCreateWorkspaceRollsBackWhenGenerationFails(t *testing.T) {
 	}
 }
 
+// A mistyped placeholder must not strand a half-made workspace.
+func TestCreateWorkspaceRollsBackOnAnUnknownEnvSubdomain(t *testing.T) {
+	mainRoot := newTestProject(t)
+	slateYml := generateSlateYml("laravel") + "\nenv:\n  DOCS_URL: \"{{URL:docs}}\"\n"
+	if err := os.WriteFile(filepath.Join(mainRoot, "slate.yml"), []byte(slateYml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	landedGit(t, mainRoot, "commit", "-q", "-am", "env with a typo")
+
+	err := createWorkspace("ws", "", baseSpec{}, false, false, false, true)
+	if err == nil || !strings.Contains(err.Error(), "DOCS_URL") {
+		t.Fatalf("want the env key named in the error, got %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(mainRoot, ".slate", "workspaces", "ws")); !os.IsNotExist(statErr) {
+		t.Errorf("the worktree should have been rolled back (stat err=%v)", statErr)
+	}
+}
+
 func newTestProject(t *testing.T) string {
 	t.Helper()
 	t.Setenv("SLATE_CONFIG_DIR", t.TempDir())
